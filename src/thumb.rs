@@ -60,7 +60,7 @@ fn cache_dir(si: usize) -> PathBuf {
 
 /// The file:// URI with the escaping of GLib's g_filename_to_uri, which is
 /// what the cache's MD5 names are computed from.
-fn uri_of(path: &Path) -> String {
+pub fn uri_of(path: &Path) -> String {
     let mut s = String::from("file://");
     for &b in path.as_os_str().as_bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/!$&'()*+,;=:@".contains(&b) {
@@ -434,7 +434,7 @@ fn decode(path: &Path, size: i32) -> Option<Pix> {
 }
 
 /// Cache file for `uri` at size SIZES[si].
-fn cache_file(uri: &str, si: usize) -> PathBuf {
+pub fn cache_file(uri: &str, si: usize) -> PathBuf {
     let hex: String = md5(uri.as_bytes()).iter().map(|b| format!("{:02x}", b)).collect();
     cache_dir(si).join(format!("{hex}.png"))
 }

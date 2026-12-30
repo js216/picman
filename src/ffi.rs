@@ -97,6 +97,36 @@ pub struct XSelectionEvent {
 }
 
 #[repr(C)]
+pub struct XSelectionRequestEvent {
+    pub type_: c_int,
+    pub serial: c_ulong,
+    pub send_event: c_int,
+    pub display: *mut Display,
+    pub owner: Window,
+    pub requestor: Window,
+    pub selection: Atom,
+    pub target: Atom,
+    pub property: Atom,
+    pub time: Time,
+}
+
+/// C `struct tm`.
+#[repr(C)]
+pub struct Tm {
+    pub sec: c_int,
+    pub min: c_int,
+    pub hour: c_int,
+    pub mday: c_int,
+    pub mon: c_int,
+    pub year: c_int,
+    pub wday: c_int,
+    pub yday: c_int,
+    pub isdst: c_int,
+    pub gmtoff: c_long,
+    pub zone: *const c_char,
+}
+
+#[repr(C)]
 pub struct XClassHint {
     pub res_name: *mut c_char,
     pub res_class: *mut c_char,
@@ -168,6 +198,8 @@ pub const MotionNotify: c_int = 6;
 pub const FocusIn: c_int = 9;
 pub const Expose: c_int = 12;
 pub const ConfigureNotify: c_int = 22;
+pub const SelectionClear: c_int = 29;
+pub const SelectionRequest: c_int = 30;
 pub const SelectionNotify: c_int = 31;
 pub const ClientMessage: c_int = 33;
 
@@ -186,6 +218,9 @@ pub const Mod1Mask: c_uint = 1 << 3;
 pub const ZPixmap: c_int = 2;
 pub const PropModeReplace: c_int = 0;
 pub const XA_PRIMARY: Atom = 1;
+pub const XA_ATOM: Atom = 4;
+pub const XA_STRING: Atom = 31;
+pub const CurrentTime: Time = 0;
 pub const XLookupChars: c_int = 2;
 pub const XLookupBoth: c_int = 4;
 pub const XIMPreeditNothing: c_long = 0x0008;
@@ -202,6 +237,15 @@ pub const XK_Right: KeySym = 0xff53;
 pub const XK_Down: KeySym = 0xff54;
 pub const XK_Page_Up: KeySym = 0xff55;
 pub const XK_Page_Down: KeySym = 0xff56;
+pub const AT_FDCWD: c_int = -100;
+pub const IN_NONBLOCK: c_int = 0o4000;
+pub const IN_CLOEXEC: c_int = 0o2000000;
+pub const IN_CLOSE_WRITE: u32 = 0x8;
+pub const IN_MOVED_FROM: u32 = 0x40;
+pub const IN_MOVED_TO: u32 = 0x80;
+pub const IN_CREATE: u32 = 0x100;
+pub const IN_DELETE: u32 = 0x200;
+pub const RENAME_NOREPLACE: c_uint = 1;
 pub const XK_End: KeySym = 0xff57;
 pub const XK_Insert: KeySym = 0xff63;
 pub const XK_KP_Enter: KeySym = 0xff8d;
@@ -253,6 +297,8 @@ extern "C" {
     pub fn XSetICFocus(ic: XIC);
     pub fn Xutf8LookupString(ic: XIC, ev: *mut XInputEvent, buf: *mut c_char, n: c_int, ks: *mut KeySym,
                              status: *mut c_int) -> c_int;
+    pub fn XSetSelectionOwner(d: *mut Display, sel: Atom, owner: Window, time: Time) -> c_int;
+    pub fn XSendEvent(d: *mut Display, w: Window, propagate: c_int, mask: c_long, ev: *mut XEvent) -> c_int;
     pub fn XConvertSelection(d: *mut Display, sel: Atom, target: Atom, prop: Atom, req: Window,
                              time: Time) -> c_int;
     pub fn XGetWindowProperty(d: *mut Display, w: Window, prop: Atom, offset: c_long, len: c_long,
@@ -339,5 +385,12 @@ extern "C" {
     pub fn setlocale(cat: c_int, locale: *const c_char) -> *mut c_char;
     pub fn signal(sig: c_int, handler: usize) -> usize;
     pub fn setsid() -> c_int;
+    pub fn getuid() -> c_uint;
+    pub fn inotify_init1(flags: c_int) -> c_int;
+    pub fn inotify_add_watch(fd: c_int, path: *const c_char, mask: u32) -> c_int;
+    pub fn inotify_rm_watch(fd: c_int, wd: c_int) -> c_int;
+    pub fn localtime_r(t: *const i64, tm: *mut Tm) -> *mut Tm;
+    pub fn renameat2(olddirfd: c_int, old: *const c_char, newdirfd: c_int, new: *const c_char,
+                     flags: c_uint) -> c_int;
     pub fn poll(fds: *mut PollFd, n: c_ulong, timeout: c_int) -> c_int;
 }
