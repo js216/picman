@@ -3,7 +3,8 @@
 A small, fast picture browser for X11, written in Rust with no
 crates: it talks to Xlib, Xft, libturbojpeg and gdk-pixbuf directly.
 
-The window is a path box on top and a grid of thumbnails below. Enter or
+The window is a path box on top and a grid of thumbnails below, each
+named in up to two lines. Enter or
 double-click opens a folder, or opens a picture in
 [feh](https://feh.finalrewind.org/) with the rest of its folder, so feh can
 page through them.
@@ -87,6 +88,7 @@ In the grid:
 | Ctrl+L | edit the path box |
 | Ctrl+`=` / Ctrl+`+`, Ctrl+`-` / Ctrl+`_` | larger and smaller thumbnails |
 | wheel, scrollbar drag | scroll |
+| pointing at an item | show its full path in the path box, the name in blue |
 
 In the path box:
 

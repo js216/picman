@@ -45,6 +45,8 @@ const FG: u32 = 0xdddddd;
 const DIM: u32 = 0x777777;
 const FOLDER: u32 = 0xc8a24a;
 const ERR: u32 = 0xff6b6b;
+/// The hovered item's name in the path box.
+const HOVER: u32 = 0x8cc8ff;
 const SCROLLBAR: u32 = 0x5a5a5a;
 const FONT: &str = "sans-10";
 
@@ -239,11 +241,18 @@ enum Th {
     Failed,
 }
 
+/// An item's name as drawn under its thumbnail: one or two lines, the
+/// second starting at character `second_at` of the name.
+struct Label {
+    lines: Vec<String>,
+    second_at: usize,
+}
+
 struct Item {
     name: String,
     path: PathBuf,
     is_dir: bool,
-    label: Option<String>,
+    label: Option<Label>,
     thumb: Th,
 }
 
@@ -289,6 +298,7 @@ struct App {
     col_fg: XftColor,
     col_dim: XftColor,
     col_err: XftColor,
+    col_hover: XftColor,
     ic: XIC,
     a_delete: Atom,
     a_clipboard: Atom,
@@ -371,6 +381,10 @@ struct App {
     find_time: Instant,
     find_miss: bool,
 
+    /// The pointer, while it is in the window, and the item under it when
+    /// last drawn.
+    pointer: Option<(i32, i32)>,
+    hover: Option<usize>,
     last_click: (u64, usize),
     dragging_bar: bool,
     dirty: bool,
@@ -404,7 +418,7 @@ impl App {
         let depth = XDefaultDepth(d, scr);
         let (w, h) = (1100, 750);
         let win = XCreateSimpleWindow(d, root, 0, 0, w as c_uint, h as c_uint, 0, 0, BG as c_ulong);
-        XSelectInput(d, win, KeyPressMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask
+        XSelectInput(d, win, KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | LeaveWindowMask
             | ExposureMask | StructureNotifyMask | FocusChangeMask);
         let name = CString::new(instance).unwrap_or_default();
         let mut hint = XClassHint { res_name: name.as_ptr() as *mut c_char, res_class: c"Picman".as_ptr() as *mut c_char };
@@ -449,6 +463,7 @@ impl App {
             col_fg: xft_color(d, vis, cmap, FG),
             col_dim: xft_color(d, vis, cmap, DIM),
             col_err: xft_color(d, vis, cmap, ERR),
+            col_hover: xft_color(d, vis, cmap, HOVER),
             ic,
             a_delete,
             a_clipboard: atom(c"CLIPBOARD"),
@@ -507,6 +522,8 @@ impl App {
             has_dir: false,
             find_time: Instant::now(),
             find_miss: false,
+            pointer: None,
+            hover: None,
             last_click: (0, usize::MAX),
             dragging_bar: false,
             dirty: true,
@@ -532,7 +549,7 @@ impl App {
         self.si = si;
         self.size = SIZES[si].0;
         self.cell_w = self.size + 2 * PAD;
-        self.cell_h = PAD + self.size + 4 + self.font_h + PAD;
+        self.cell_h = PAD + self.size + 4 + 2 * self.font_h + PAD;
         if self.items.is_empty() {
             return;
         }
@@ -1721,8 +1738,18 @@ impl App {
                     self.dirty = true;
                 }
             }
+            LeaveNotify => {
+                self.pointer = None;
+                if self.hover.is_some() {
+                    self.dirty = true;
+                }
+            }
             MotionNotify => {
                 let m = &*(ev as *const XEvent as *const XInputEvent);
+                self.pointer = Some((m.x, m.y));
+                if self.hit(m.x, m.y) != self.hover {
+                    self.dirty = true;
+                }
                 if self.dragging_bar {
                     self.scroll_bar_drag(m.y);
                 } else if self.band.is_some() {
@@ -1823,6 +1850,40 @@ impl App {
         g.x_off as i32
     }
 
+    /// Splits `name` into lines at most `max` wide: one if it fits, else
+    /// two, broken after a space, '-' or '_', or before a '.', when one is in
+    /// the second half of the first line. A second line that is still too
+    /// long loses characters from its middle.
+    fn wrap(&self, name: &str, max: i32) -> Label {
+        if self.text_w(name) <= max {
+            return Label { lines: vec![name.to_string()], second_at: usize::MAX };
+        }
+        let ch: Vec<char> = name.chars().collect();
+        let (mut lo, mut hi) = (1, ch.len());
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2;
+            if self.text_w(&ch[..mid].iter().collect::<String>()) <= max {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        let k = lo;
+        let brk = (k / 2..k).rev().find_map(|j| match ch[j] {
+            ' ' | '-' | '_' => Some(j + 1),
+            '.' if j > 0 => Some(j),
+            _ => None,
+        });
+        let j = brk.unwrap_or(k);
+        let first: String = ch[..j].iter().collect::<String>().trim_end().to_string();
+        let mut second_at = j;
+        while second_at < ch.len() && ch[second_at] == ' ' {
+            second_at += 1;
+        }
+        let rest: String = ch[second_at..].iter().collect();
+        Label { lines: vec![first, self.ellipsize(&rest, max)], second_at }
+    }
+
     fn ellipsize(&self, s: &str, max: i32) -> String {
         if self.text_w(s) <= max {
             return s.to_string();
@@ -1915,9 +1976,10 @@ impl App {
         let finding = self.find_active() && !self.find_pat.is_empty() && !self.find_miss;
         let n_marked = self.n_marked();
         let any_marked = n_marked > 0;
+        self.hover = self.pointer.and_then(|(x, y)| self.hit(x, y));
         for i in a..b {
             if self.items[i].label.is_none() {
-                let l = self.ellipsize(&self.items[i].name, self.cell_w - 6);
+                let l = self.wrap(&self.items[i].name, self.cell_w - 6);
                 self.items[i].label = Some(l);
             }
             let (x, y) = self.item_pos(i);
@@ -1941,15 +2003,20 @@ impl App {
                 Th::Failed => self.draw_placeholder(ix, iy, true),
                 Th::Pending | Th::Dropped => self.draw_placeholder(ix, iy, false),
             }
-            let label = it.label.as_deref().unwrap_or("");
-            let lw = self.text_w(label);
-            let (lx, ly) = (x + (self.cell_w - lw) / 2, iy + self.size + 4 + (*self.font).ascent);
             let hit = finding && it.name != ".." && it.name.to_lowercase().starts_with(&self.find_pat);
-            self.text(if hit { &self.col_err } else { &self.col_fg }, lx, ly, label);
-            if hit {
-                let k = self.find_pat.chars().count();
-                let pre: String = label.chars().take(k).collect();
-                self.fill(ERR, lx, ly + 2, self.text_w(&pre), 2);
+            let k = if hit { self.find_pat.chars().count() } else { 0 };
+            let Some(label) = &it.label else { continue };
+            for (n, line) in label.lines.iter().enumerate() {
+                let lw = self.text_w(line);
+                let lx = x + (self.cell_w - lw) / 2;
+                let ly = iy + self.size + 4 + (*self.font).ascent + n as i32 * self.font_h;
+                self.text(if hit { &self.col_err } else { &self.col_fg }, lx, ly, line);
+                // The typed prefix is underlined, across both lines if it is long.
+                let start = if n == 0 { 0 } else { label.second_at };
+                if k > start {
+                    let pre: String = line.chars().take(k - start).collect();
+                    self.fill(ERR, lx, ly + 2, self.text_w(&pre), 2);
+                }
             }
         }
         if self.items.is_empty() {
@@ -1982,14 +2049,22 @@ impl App {
         // During a type-ahead search the path box shows the current directory
         // followed by the typed letters, in red (grey when nothing matches).
         let typed = (self.find_active() && !self.focus_entry).then(|| self.find.clone());
+        // Pointing at an item shows its whole path, the name in its own colour.
+        let hovered = self.hover
+            .filter(|_| typed.is_none() && !self.focus_entry && self.band.as_ref().is_none_or(|b| !b.moved))
+            .map(|i| &self.items[i])
+            .filter(|it| it.name != "..")
+            .map(|it| (if self.entry.ends_with('/') { self.entry.clone() } else { format!("{}/", self.entry) },
+                       it.name.clone()));
         let path_part = match &typed {
             Some(_) if !self.entry.ends_with('/') => format!("{}/", self.entry),
             Some(_) => self.entry.clone(),
             None => String::new(),
         };
-        let caret = match &typed {
-            Some(t) => self.text_w(&path_part) + self.text_w(t),
-            None => self.text_w(&self.entry[..self.cur]),
+        let caret = match (&typed, &hovered) {
+            (Some(t), _) => self.text_w(&path_part) + self.text_w(t),
+            (None, Some((dir, name))) => self.text_w(dir) + self.text_w(name),
+            (None, None) => self.text_w(&self.entry[..self.cur]),
         };
         let tx = 8 - (caret - avail + 2).max(0);
         self.entry_tx = tx;
@@ -2004,6 +2079,9 @@ impl App {
             let px = tx + self.text_w(&path_part);
             self.text(if self.find_miss { &self.col_dim } else { &self.col_err }, px, base, t);
             self.fill(if self.find_miss { DIM } else { ERR }, px, base + 2, self.text_w(t), 2);
+        } else if let Some((dir, name)) = &hovered {
+            self.text(&self.col_dim, tx, base, dir);
+            self.text(&self.col_hover, tx + self.text_w(dir), base, name);
         } else {
             self.text(&self.col_fg, tx, base, &self.entry);
         }
