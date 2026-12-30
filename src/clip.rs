@@ -177,7 +177,7 @@ fn move_one(op: &Op) -> io::Result<()> {
 }
 
 /// Renames `from` to `to`; an existing `to` is replaced only if `replace`.
-fn place(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
+pub fn place(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
     if replace {
         return fs::rename(from, to);
     }

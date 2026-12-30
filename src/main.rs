@@ -6,7 +6,8 @@
 //! open folder, between picman windows or with other file managers. A paste
 //! asks before it replaces a file, and never replaces or merges a folder.
 //! Del moves the selection to the freedesktop.org trash after the user
-//! confirms with y. Nothing in picman deletes a file outright, except the
+//! confirms with y. F7 makes a folder and F6 renames an item, never over an
+//! existing name. Nothing in picman deletes a file outright, except the
 //! source of a move across file systems once it has been copied.
 //!
 //! Usage: picman [-name INSTANCE] [-size 128|256|512|1024] [DIR]
@@ -256,6 +257,14 @@ enum SortKey {
     Date,
 }
 
+/// What the path box is editing, other than a path to go to.
+#[derive(Clone, PartialEq)]
+enum Edit {
+    NewFolder,
+    /// Renaming the item with this path.
+    Rename(PathBuf),
+}
+
 /// A button at the right end of the path box.
 #[derive(Clone, Copy, PartialEq)]
 enum Button {
@@ -369,6 +378,8 @@ struct App {
     clip: Option<(bool, Vec<PathBuf>)>,
     /// A paste waiting for the user to answer whether to replace a file.
     ask: Option<Ask>,
+    /// A name being typed in the path box for a new folder or a rename.
+    edit: Option<Edit>,
     /// Items waiting for the user to confirm moving them to the trash.
     trash_ask: Option<Vec<usize>>,
     /// A paste is running on its thread.
@@ -525,6 +536,7 @@ impl App {
             clip: None,
             ask: None,
             trash_ask: None,
+            edit: None,
             busy: false,
             quit_after: false,
             paste_tx, paste_rx,
@@ -1406,6 +1418,7 @@ impl App {
     /// a question, a drag or a type-ahead search.
     fn busy_ui(&self) -> bool {
         self.ask.is_some() || self.trash_ask.is_some() || self.band.is_some() || self.find_active()
+            || self.edit.is_some()
     }
 
     /// Reads inotify's events on the folder and sets when to list it again.
@@ -1491,6 +1504,91 @@ impl App {
         self.ensure_visible(self.sel);
         self.err = err;
         self.info = info;
+    }
+
+    // ------------------------------------------------------------ new folder, rename
+
+    /// Starts typing a name in the path box: for a new folder, or (`rename`)
+    /// the cursor item's new name.
+    fn start_edit(&mut self, rename: bool) {
+        self.end_find();
+        if rename {
+            let Some(it) = self.items.get(self.sel).filter(|it| it.name != "..") else {
+                self.err = Some("select a file or folder to rename".into());
+                return;
+            };
+            self.entry = it.name.clone();
+            // The cursor goes before a file's extension.
+            self.cur = match self.entry.rfind('.') {
+                Some(i) if i > 0 && !it.is_dir => i,
+                _ => self.entry.len(),
+            };
+            self.edit = Some(Edit::Rename(it.path.clone()));
+        } else {
+            self.entry.clear();
+            self.cur = 0;
+            self.edit = Some(Edit::NewFolder);
+        }
+        self.entry_all = false;
+        self.focus_entry = true;
+    }
+
+    fn end_edit(&mut self) {
+        self.edit = None;
+        self.entry = self.cwd.to_string_lossy().into_owned();
+        self.cur = self.entry.len();
+        self.entry_all = false;
+        self.focus_entry = false;
+    }
+
+    fn edit_key(&mut self, ks: KeySym, text: &str, ctrl: bool, shift: bool) {
+        match ks {
+            XK_Return | XK_KP_Enter => self.finish_edit(),
+            XK_Escape => self.end_edit(),
+            XK_Tab | XK_Down | XK_Up => {}
+            _ => self.entry_key(ks, text, ctrl, shift),
+        }
+    }
+
+    /// Creates the folder or renames the item, after checking the typed name.
+    fn finish_edit(&mut self) {
+        let Some(edit) = self.edit.clone() else { return };
+        let name = self.entry.trim().to_string();
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+            self.err = Some("not a usable name".into());
+            return;
+        }
+        let dst = self.cwd.join(&name);
+        let r = match &edit {
+            Edit::NewFolder => std::fs::create_dir(&dst),
+            Edit::Rename(src) if *src == dst => {
+                self.end_edit();
+                return;
+            }
+            Edit::Rename(src) => clip::place(src, &dst, false),
+        };
+        match r {
+            Err(e) => {
+                self.err = Some(if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    format!("{name} already exists")
+                } else {
+                    err_text(&e)
+                });
+            }
+            Ok(()) => {
+                self.end_edit();
+                let scroll = self.scroll;
+                self.open_dir(self.cwd.clone(), Some(dst));
+                self.scroll = scroll;
+                self.clamp_scroll();
+                self.ensure_visible(self.sel);
+                self.info = Some(match edit {
+                    Edit::NewFolder => format!("made folder {name}"),
+                    Edit::Rename(src) => format!("renamed {} to {name}",
+                                                 src.file_name().unwrap_or_default().to_string_lossy()),
+                });
+            }
+        }
     }
 
     fn entry_key(&mut self, ks: KeySym, text: &str, ctrl: bool, shift: bool) {
@@ -1748,6 +1846,10 @@ impl App {
                     self.trash_answer(&text);
                 } else if self.ask.is_some() {
                     self.answer(&text, ks);
+                } else if self.edit.is_some() {
+                    self.edit_key(ks, &text, ctrl, shift);
+                } else if !self.focus_entry && (ks == XK_F7 || ks == XK_F6) {
+                    self.start_edit(ks == XK_F6);
                 } else if ctrl && !self.focus_entry && matches!(ks, 0x63 | 0x78) {
                     self.copy_sel(ks == 0x78);
                 } else if ctrl && !self.focus_entry && ks == 0x76 {
@@ -1797,6 +1899,7 @@ impl App {
                         self.focus_entry = true;
                         self.entry_click(x);
                     }
+                    1 if self.edit.is_some() => self.end_edit(),
                     1 if x >= self.w - 12 && self.content_h() > self.view_h() => {
                         self.dragging_bar = true;
                         self.scroll_bar_drag(y);
@@ -2185,16 +2288,22 @@ impl App {
             Some(_) => self.entry.clone(),
             None => String::new(),
         };
+        let prompt = match &self.edit {
+            Some(Edit::NewFolder) => "New folder: ",
+            Some(Edit::Rename(_)) => "Rename to: ",
+            None => "",
+        };
+        let pw = if prompt.is_empty() { 0 } else { self.text_w(prompt) };
         let caret = match (&typed, &hovered) {
             (Some(t), _) => self.text_w(&path_part) + self.text_w(t),
             (None, Some((dir, name))) => self.text_w(dir) + self.text_w(name),
-            (None, None) => self.text_w(&self.entry[..self.cur]),
+            (None, None) => pw + self.text_w(&self.entry[..self.cur]),
         };
         let tx = 8 - (caret - avail + 2).max(0);
-        self.entry_tx = tx;
+        self.entry_tx = tx + pw;
         let base = (eh - self.font_h) / 2 + (*self.font).ascent;
         if self.focus_entry && self.entry_all {
-            self.fill(SEL, tx, (eh - self.font_h) / 2, self.text_w(&self.entry).min(avail), self.font_h);
+            self.fill(SEL, tx + pw, (eh - self.font_h) / 2, self.text_w(&self.entry).min(avail), self.font_h);
         }
         let clip = XRectangle { x: 8, y: 0, width: avail as u16, height: eh as u16 };
         XftDrawSetClipRectangles(self.draw, 0, 0, &clip, 1);
@@ -2207,7 +2316,8 @@ impl App {
             self.text(&self.col_dim, tx, base, dir);
             self.text(&self.col_hover, tx + self.text_w(dir), base, name);
         } else {
-            self.text(&self.col_fg, tx, base, &self.entry);
+            self.text(&self.col_hover, tx, base, prompt);
+            self.text(&self.col_fg, tx + pw, base, &self.entry);
         }
         XftDrawSetClip(self.draw, null_mut());
         if self.focus_entry && !self.entry_all {

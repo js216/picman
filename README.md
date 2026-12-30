@@ -14,8 +14,9 @@ page through them.
 
 Ctrl+C or Ctrl+X puts the selected files and folders on the clipboard, and
 Ctrl+V in another picman window copies or moves it there. Del moves the
-selection to the trash after you confirm. picman has no permanent delete and
-no rename.
+selection to the trash after you confirm. F7 makes a folder and F6 renames
+the item under the cursor; neither replaces an existing name. picman has no
+permanent delete.
 
 ## Copy and move
 
@@ -88,6 +89,8 @@ In the grid:
 | Ctrl+C, Ctrl+X | copy, cut the selected files and folders |
 | Ctrl+V | paste into this folder |
 | Del | move the selection to the trash, after `y` |
+| F7 | make a folder: type its name, Enter (Esc cancels) |
+| F6 | rename the cursor item: edit the name, Enter (Esc cancels) |
 | Ctrl+L | edit the path box |
 | Ctrl+`=` / Ctrl+`+`, Ctrl+`-` / Ctrl+`_` | larger and smaller thumbnails |
 | wheel, scrollbar drag | scroll |
