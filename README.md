@@ -4,7 +4,10 @@ A small, fast picture browser for X11, written in Rust with no
 crates: it talks to Xlib, Xft, libturbojpeg and gdk-pixbuf directly.
 
 The window is a path box on top and a grid of thumbnails below, each
-named in up to two lines. Enter or
+named in up to two lines. Buttons at the right of the path box sort the folder:
+**A** by name (case-insensitive, with runs of digits compared by value, so
+`img2` comes before `img10`), **D** by modification date, and **Asc**/**Desc**
+switches the order. Folders always come before files. Enter or
 double-click opens a folder, or opens a picture in
 [feh](https://feh.finalrewind.org/) with the rest of its folder, so feh can
 page through them.

@@ -248,10 +248,26 @@ struct Label {
     second_at: usize,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SortKey {
+    /// By name, case-insensitive, runs of digits compared by value.
+    Name,
+    /// By modification time.
+    Date,
+}
+
+/// A button at the right end of the path box.
+#[derive(Clone, Copy, PartialEq)]
+enum Button {
+    Sort(SortKey),
+    Order,
+}
+
 struct Item {
     name: String,
     path: PathBuf,
     is_dir: bool,
+    mtime: Option<SystemTime>,
     label: Option<Label>,
     thumb: Th,
 }
@@ -381,6 +397,8 @@ struct App {
     find_time: Instant,
     find_miss: bool,
 
+    sort_key: SortKey,
+    sort_desc: bool,
     /// The pointer, while it is in the window, and the item under it when
     /// last drawn.
     pointer: Option<(i32, i32)>,
@@ -522,6 +540,8 @@ impl App {
             has_dir: false,
             find_time: Instant::now(),
             find_miss: false,
+            sort_key: SortKey::Name,
+            sort_desc: false,
             pointer: None,
             hover: None,
             last_click: (0, usize::MAX),
@@ -715,10 +735,15 @@ impl App {
                     Err(_) => continue,
                 }
             }
+            if !ft.0 && !(ft.1 && thumb::is_image(name.as_bytes())) {
+                continue;
+            }
+            let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
             let item = |is_dir| Item {
                 name: name.to_string_lossy().into_owned(),
                 path: path.clone(),
                 is_dir,
+                mtime,
                 label: None,
                 thumb: if is_dir { Th::NotImage } else { Th::Pending },
             };
@@ -728,8 +753,8 @@ impl App {
                 imgs.push(item(false));
             }
         }
-        dirs.sort_by(|a, b| natcmp(&a.name, &b.name));
-        imgs.sort_by(|a, b| natcmp(&a.name, &b.name));
+        self.sort(&mut dirs);
+        self.sort(&mut imgs);
 
         let mut items = Vec::with_capacity(dirs.len() + imgs.len() + 1);
         if dir != Path::new("/") {
@@ -737,6 +762,7 @@ impl App {
                 name: "..".into(),
                 path: dir.parent().unwrap_or(Path::new("/")).to_path_buf(),
                 is_dir: true,
+                mtime: None,
                 label: None,
                 thumb: Th::NotImage,
             });
@@ -782,6 +808,98 @@ impl App {
         self.set_title();
         self.has_dir = true;
         true
+    }
+
+    /// Sorts folders or files by the chosen key, ties by name.
+    fn sort(&self, v: &mut [Item]) {
+        let key = self.sort_key;
+        v.sort_by(|a, b| {
+            let o = match key {
+                SortKey::Name => Ordering::Equal,
+                SortKey::Date => a.mtime.cmp(&b.mtime),
+            };
+            o.then_with(|| natcmp(&a.name, &b.name))
+        });
+        if self.sort_desc {
+            v.reverse();
+        }
+    }
+
+    /// Sorts the listed items again, keeping their thumbnails, the cursor
+    /// and the marks; ".." stays first and folders before files.
+    fn resort(&mut self) {
+        let sel = self.items.get(self.sel).map(|it| it.path.clone());
+        let marked: std::collections::HashSet<PathBuf> = (0..self.items.len())
+            .filter(|&i| self.marked[i]).map(|i| self.items[i].path.clone()).collect();
+        let items = std::mem::take(&mut self.items);
+        let (mut up, mut dirs, mut files) = (vec![], vec![], vec![]);
+        for it in items {
+            if it.name == ".." {
+                up.push(it);
+            } else if it.is_dir {
+                dirs.push(it);
+            } else {
+                files.push(it);
+            }
+        }
+        self.sort(&mut dirs);
+        self.sort(&mut files);
+        up.extend(dirs);
+        up.extend(files);
+        self.items = up;
+        // Thumbnails still to load get new job numbers.
+        let jobs = self.items.iter_mut().map(|it| match it.thumb {
+            Th::Pending | Th::Dropped => {
+                it.thumb = Th::Pending;
+                Some(it.path.clone())
+            }
+            _ => None,
+        }).collect();
+        self.gen = self.loader.set_jobs(jobs, self.si);
+        self.sel = sel.and_then(|p| self.items.iter().position(|it| it.path == p)).unwrap_or(0);
+        self.anchor = self.sel;
+        for i in 0..self.items.len() {
+            self.marked[i] = marked.contains(&self.items[i].path);
+        }
+        self.end_find();
+        self.ensure_visible(self.sel);
+        self.dirty = true;
+    }
+
+    /// The buttons at the right end of the path box, with their labels, x
+    /// positions and widths.
+    fn buttons(&self) -> Vec<(Button, &'static str, i32, i32)> {
+        let list = [
+            (Button::Sort(SortKey::Name), "A"),
+            (Button::Sort(SortKey::Date), "D"),
+            (Button::Order, if self.sort_desc { "Desc" } else { "Asc" }),
+        ];
+        let mut x = self.w - 6;
+        let mut out = vec![];
+        for (b, label) in list.iter().rev() {
+            let bw = self.text_w(label).max(self.text_w("D")) + 14;
+            x -= bw;
+            out.push((*b, *label, x, bw));
+            x -= 4;
+        }
+        out.reverse();
+        out
+    }
+
+    fn button_at(&self, x: i32, y: i32) -> Option<Button> {
+        if y >= self.entry_h {
+            return None;
+        }
+        self.buttons().into_iter().find(|&(_, _, bx, bw)| x >= bx && x < bx + bw).map(|b| b.0)
+    }
+
+    fn press(&mut self, b: Button) {
+        match b {
+            Button::Sort(k) if k == self.sort_key => return,
+            Button::Sort(k) => self.sort_key = k,
+            Button::Order => self.sort_desc = !self.sort_desc,
+        }
+        self.resort();
     }
 
     fn set_title(&self) {
@@ -1670,6 +1788,10 @@ impl App {
                     return;
                 }
                 match b.detail {
+                    1 if self.button_at(x, y).is_some() => {
+                        let b = self.button_at(x, y).unwrap();
+                        self.press(b);
+                    }
                     1 if y < self.entry_h => {
                         self.end_find();
                         self.focus_entry = true;
@@ -2045,7 +2167,9 @@ impl App {
         let note = if question.is_some() { None } else { self.err.clone().or_else(|| self.info.clone()).or(count) };
         let note_col = if self.err.is_some() { &self.col_err } else { &self.col_dim };
         let err_w = note.as_deref().map(|e| self.text_w(e) + 16).unwrap_or(0);
-        let avail = (w - 16 - err_w).max(20);
+        let buttons = self.buttons();
+        let bx0 = buttons.first().map_or(w, |b| b.2 - 6);
+        let avail = (bx0 - 16 - err_w).max(20);
         // During a type-ahead search the path box shows the current directory
         // followed by the typed letters, in red (grey when nothing matches).
         let typed = (self.find_active() && !self.focus_entry).then(|| self.find.clone());
@@ -2090,8 +2214,19 @@ impl App {
             self.fill(FG, tx + caret, (eh - self.font_h) / 2, 1, self.font_h);
         }
         if let Some(e) = &note {
-            self.fill(ENTRY_BG, w - err_w, 0, err_w, eh - 1);
-            self.text(note_col, w - err_w + 8, base, e);
+            self.fill(ENTRY_BG, bx0 - err_w, 0, err_w, eh - 1);
+            self.text(note_col, bx0 - err_w + 8, base, e);
+        }
+        self.fill(ENTRY_BG, bx0, 0, w - bx0, eh - 1);
+        for &(b, label, bx, bw) in &buttons {
+            let on = b == Button::Sort(self.sort_key);
+            let (by, bh) = (4, eh - 9);
+            if on {
+                self.fill(SEL, bx, by, bw, bh);
+            } else {
+                self.frame(LINE, bx, by, bw, bh);
+            }
+            self.text(&self.col_fg, bx + (bw - self.text_w(label)) / 2, base, label);
         }
         if let Some(q) = &question {
             self.fill(ENTRY_BG, 0, 0, w, eh - 1);
